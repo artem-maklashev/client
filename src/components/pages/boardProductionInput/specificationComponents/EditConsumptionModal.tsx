@@ -1,12 +1,11 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import GypsumBoard from "../../../../model/gypsumBoard/GypsumBoard";
 import MaterialConsumption from "../../../../model/specification/MaterialConsumption";
 import Specification from "../../../../model/specification/Specification";
-import { Container, Form, Modal, Table } from "react-bootstrap";
+import { Form, Modal, Table } from "react-bootstrap";
 import 'bootstrap/dist/css/bootstrap.min.css';
 import ProductionList from "../../../../model/production/ProductionList";
 import ApiService from "../../../../service/ApiService";
-import { Button } from "@mui/material";
 import { getUserRole } from "../../../../service/Api";
 import "./modal.css"
 
@@ -23,37 +22,59 @@ interface EditConsumpionProps {
 const EditConsumptionModal: React.FC<EditConsumpionProps> = ({
     show, specifications, product, productionTotal, produtionList, onHide, onSave
 }) => {
-    const [specification, setSpecification] = useState<Specification[]>([]);
     const [draftConsumption, setDraftConsumption] = useState<MaterialConsumption[]>([]);
 
-    useEffect(() => {
-        console.log("Initial specifications:", specifications);
-        if (specifications) {
-            const sortedSpecifications = specifications.sort((a, b) => a.material.id - b.material.id);
-            console.log("Sorted specifications:", sortedSpecifications);
-            setSpecification(sortedSpecifications);
-        }
-    }, [specifications]);
+    // Спецификация всегда приводится в соответствие с выбранным гипсокартоном.
+    // Родитель (ReportModalPage) может передать список, полученный по устаревшему
+    // или «соседнему» product.id, поэтому:
+    //  - фильтруем материалы по product.id (если в данных есть связь с продуктом);
+    //  - не мутируем проп, а сортируем копию.
+    const filteredSpecifications = useMemo(() => {
+        const list = Array.isArray(specifications) ? specifications : [];
+        const productId = product != null ? Number(product.id) : NaN;
+        const hasProductInfo = list.some(
+            (item) => item.product != null && item.product.id != null
+        );
+        const relevant =
+            hasProductInfo && !Number.isNaN(productId)
+                ? list.filter((item) => Number(item.product?.id) === productId)
+                : list;
+        console.log("Specifications for product", product?.id, ":", relevant);
+        return [...relevant].sort((a, b) => a.material.id - b.material.id);
+    }, [specifications, product]);
 
     useEffect(() => {
-        const fetchConsumptionData = async () => {
-            if (produtionList) {
-                const data = await ApiService.fetchConsumption(produtionList);
-                if (data.length > 0) {
-                    console.log("Получен расход в размере", data.length);
-                    return data;
-                } else {
-                    const newConsumptionList: MaterialConsumption[] = specification.map((item) => {
-                        return new MaterialConsumption(-1, produtionList, item.material, 0);
-                    });
-                    return newConsumptionList;
-                }
-            } else {
-                const newConsumptionList: MaterialConsumption[] = specification.map((item) => {
-                    return new MaterialConsumption(-1, new ProductionList(), item.material, 0);
-                });
-                return newConsumptionList;
+        const buildEmptyConsumption = (): MaterialConsumption[] =>
+            filteredSpecifications.map(
+                (item) =>
+                    new MaterialConsumption(
+                        -1,
+                        produtionList ?? new ProductionList(),
+                        item.material,
+                        0
+                    )
+            );
+
+        const fetchConsumptionData = async (): Promise<MaterialConsumption[]> => {
+            if (!produtionList) {
+                return buildEmptyConsumption();
             }
+
+            const data = await ApiService.fetchConsumption(produtionList);
+            if (data.length === 0) {
+                return buildEmptyConsumption();
+            }
+
+            // Оставляем только материалы из спецификации данного продукта,
+            // чтобы в модалку не попадал расход «чужих» гипсокартонов.
+            const allowedMaterialIds = new Set(
+                filteredSpecifications.map((item) => item.material.id)
+            );
+            const relevant = data.filter((consumption) =>
+                allowedMaterialIds.has(consumption.material.id)
+            );
+            console.log("Получен расход в размере", relevant.length);
+            return relevant.length > 0 ? relevant : buildEmptyConsumption();
         };
 
         const getConsumption = async () => {
@@ -62,10 +83,8 @@ const EditConsumptionModal: React.FC<EditConsumpionProps> = ({
             console.log("Consumption length:", consumption.length);
         };
 
-        if (produtionList) {
-            getConsumption();
-        }
-    }, [produtionList, specification]);
+        getConsumption();
+    }, [produtionList, filteredSpecifications]);
 
     const getMaterialConsumption = (specification: Specification) => {
         const factQuantity = draftConsumption.find(item => item.material.id === specification.material.id);
@@ -74,7 +93,6 @@ const EditConsumptionModal: React.FC<EditConsumpionProps> = ({
 
     const handleHide = (): void => {
         setDraftConsumption([]);
-        setSpecification([]);
         onHide();
     };
 
@@ -135,8 +153,8 @@ const EditConsumptionModal: React.FC<EditConsumpionProps> = ({
                             </tr>
                         </thead>
                         <tbody>
-                            {specification.length > 0 ? (
-                                specification.map((entry) => {
+                            {filteredSpecifications.length > 0 ? (
+                                filteredSpecifications.map((entry) => {
                                     const difference = getDifference(entry);
                                     const percentDiff = entry.quantity && productionTotal
                                         ? (difference * 100 / (entry.quantity * productionTotal)).toFixed(2)
